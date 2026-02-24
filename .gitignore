@@ -1,0 +1,12 @@
+node_modules/
+
+*.log
+*.session
+
+.env
+.env.*
+config/*.json
+
+beer_images/
+uploads/
+static/beers/
