@@ -1,10 +1,12 @@
-const path = require("path");
+﻿const path = require("path");
 const fs = require("fs-extra");
 const crypto = require("crypto");
 const { Op, Sequelize } = require("sequelize");
+const config = require("config");
 const { Beer } = require("../models");
 const { parsePagination, buildPaginationResponse } = require("../utils/pagination");
 const { withBeerImageUrl } = require("../utils/beer");
+const TelegramService = require("../services/telegram.service");
 
 const TELEGRAM_IMAGES_FOLDER = path.join(__dirname, "..", "beer_images");
 const STATIC_IMAGES_FOLDER = path.join(__dirname, "..", "static", "beers");
@@ -30,6 +32,8 @@ const ensureFolders = async () => {
   ]);
 };
 
+
+
 const generateFileName = (originalName = "") => {
   const timestamp = Date.now();
   const hash = crypto.randomBytes(8).toString("hex");
@@ -37,10 +41,24 @@ const generateFileName = (originalName = "") => {
   return `beer_${timestamp}_${hash}${ext}`;
 };
 
+
+
 const resolveImageAbsolutePath = (imagePath) => {
   const normalizedPath = String(imagePath).replace(/^[\\/]+/, "");
   return path.join(__dirname, "..", normalizedPath);
 };
+
+
+
+const buildPublicImageUrl = (req, imagePath) => {
+  if (!imagePath) return "";
+  if (/^https?:\/\//i.test(String(imagePath))) return String(imagePath);
+  const baseUrl = (config.has("PUBLIC_BASE_URL") && config.get("PUBLIC_BASE_URL")) || process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get("host")}`;
+  const normalized = "/" + String(imagePath).replace(/^\/+/g, "");
+  return `${baseUrl}${normalized}`;
+};
+
+
 
 const deleteImageFile = async (imagePath) => {
   if (!imagePath) {
@@ -59,6 +77,8 @@ const deleteImageFile = async (imagePath) => {
   }
 };
 
+
+
 const uploadImageFromRequest = async (req) => {
   if (!req.files || !req.files.image) {
     return null;
@@ -71,6 +91,8 @@ const uploadImageFromRequest = async (req) => {
   await image.mv(savePath);
   return `${STATIC_IMAGES_URL}${fileName}`;
 };
+
+
 
 exports.getAll = async (req, res) => {
   try {
@@ -218,6 +240,16 @@ exports.create = async (req, res) => {
       imagePath: finalImagePath,
     });
 
+    const imageUrl = buildPublicImageUrl(req, finalImagePath);
+    const tg = await TelegramService.sendBeerCreatedPost({
+      ...beer.toJSON(),
+      imageUrl,
+    });
+
+    if (tg?.messageId) {
+      await beer.update({ telegramMessageId: tg.messageId, telegramData: new Date() });
+    }
+
     return res.status(201).json(withBeerImageUrl(beer));
   } catch (error) {
     console.error(error);
@@ -255,6 +287,16 @@ exports.update = async (req, res) => {
 
     await beer.update(updateData);
     const updatedBeer = await Beer.findByPk(id);
+
+    const imageUrl = buildPublicImageUrl(req, updatedBeer.imagePath);
+    const tg = await TelegramService.editBeerPost({
+      ...updatedBeer.toJSON(),
+      imageUrl,
+    });
+
+    if (tg?.messageId && tg.messageId !== updatedBeer.telegramMessageId) {
+      await updatedBeer.update({ telegramMessageId: tg.messageId, telegramData: new Date() });
+    }
 
     return res.json({
       message: "Пиво обновлено",
